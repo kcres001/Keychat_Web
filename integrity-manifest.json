@@ -1,0 +1,72 @@
+{
+  "format": "keychat-web-integrity-v1",
+  "generatedAt": "2026-12-07T02:33:12.858Z",
+  "fileCount": 13,
+  "files": [
+    {
+      "path": ".nojekyll",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "assets/es-WdkXTPuX.js",
+      "bytes": 75724,
+      "sha256": "59b4bd5ddc917a30408dfea2c8e2310173b0cbc35e786dc809bd0fb5df628ac2"
+    },
+    {
+      "path": "assets/fr-CTkI7Y28.js",
+      "bytes": 78279,
+      "sha256": "2256eac87900e3aa49bd5fd955ffe6f055e2392677745f53cdd706273c498035"
+    },
+    {
+      "path": "assets/index-DV29lCpJ.js",
+      "bytes": 3403,
+      "sha256": "891af49c7bb314bd1a110e09a3176342434e989818d4a759adb10a4d0409a790"
+    },
+    {
+      "path": "assets/ja-CP8_pGiF.js",
+      "bytes": 88746,
+      "sha256": "8d2c6e8f62858602748f4099bea7dde51b8581ca2e338c88d332eec97b3317fb"
+    },
+    {
+      "path": "assets/main-BjD1KRqP.js",
+      "bytes": 171372,
+      "sha256": "f94527823d73b5b2ae0d4e4e0a46722178bb85f72001a3d5b52264b2bf0932c7"
+    },
+    {
+      "path": "assets/probe.worker-DJhQnb7e.js",
+      "bytes": 98322,
+      "sha256": "edbfa28ca2da95a0a0ecd51948d56fbbf24d74cdd7a38bbd8a262a70b318c819"
+    },
+    {
+      "path": "assets/w0_probe_bg-CdzI87TA.wasm",
+      "bytes": 7160548,
+      "sha256": "59f04cda8c578757216855ff8ccc124ba55f2caef2d3ef005801fdc049dbcb74"
+    },
+    {
+      "path": "assets/zh-Hans-ClgtUf-V.js",
+      "bytes": 67572,
+      "sha256": "8bb7ae2bcc861a982df1e7c69b0fe1e3886bb858c02ac4ad2c7336c0e8d81c15"
+    },
+    {
+      "path": "assets/zh-Hant-CMrefLk5.js",
+      "bytes": 69127,
+      "sha256": "c6d434ca87d5c7befd360e6554ef842c780980f28c0e37f1f1c13a1446654b25"
+    },
+    {
+      "path": "icon.svg",
+      "bytes": 315,
+      "sha256": "f38dcd2e132c0bf23358970e0f638f3808d8b2e9c5af370ae4e3e581dab9e15b"
+    },
+    {
+      "path": "index.html",
+      "bytes": 529,
+      "sha256": "6183c0bc30f8a572dd4fd2f866eb6a4cd3512b85844cf24e4bcbd2d315363472"
+    },
+    {
+      "path": "manifest.webmanifest",
+      "bytes": 435,
+      "sha256": "31bbb8b5dd73df60ed3f4124e6f0dcd7e09349f4b161506b0f7c5e389ee767d9"
+    }
+  ]
+}
