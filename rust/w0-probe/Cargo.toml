@@ -1,0 +1,58 @@
+[package]
+name = "w0-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+sqlite-wasm-rs = { version = "0.6.3", features = ["sqlcipher", "wasm-bindgen"] }
+sqlite-wasm-vfs = { version = "0.3", features = ["sahpool"] }
+nostr = { version = "0.44", features = ["nip06", "nip44"] }
+bip39 = { version = "2", features = ["rand"] }
+libsignal-protocol = { path = "../vendor/libsignal/rust/protocol" }
+async-trait = "0.1"
+rand = "0.9"
+base64 = "0.22"
+hex = "0.4"
+sha2 = "0.10"
+# Keychat app device-transfer import (all three were already in the dependency tree)
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+zeroize = "1"
+aes = "0.8"
+ctr = "0.9"
+openmls = { version = "=0.8.1", features = ["js"] }
+openmls_traits = "=0.5.0"
+openmls_basic_credential = "=0.5.0"
+openmls_rust_crypto = "=0.5.1"
+tls_codec = { version = "0.4", features = ["derive", "serde"] }
+cdk = { version = "=0.18.0", default-features = false, features = ["wallet"] }
+cdk-common = { version = "=0.18.0", default-features = false, features = ["wallet"] }
+lightning-invoice = "0.34.2"
+bitcoin = { version = "0.32.2", default-features = false, features = ["serde", "rand-std", "secp-lowmemory"] }
+uuid = { version = "1.17", default-features = false }
+
+[features]
+# Test-only wasm exports used to check MLS interop against Keychat Core without the Signal
+# transport (see `mls_test_join_welcome`). Never enabled in a shipped build.
+interop-test = []
+
+[profile.release]
+opt-level = "s"
+debug = false
+lto = true
+codegen-units = 1
+
+[workspace]
