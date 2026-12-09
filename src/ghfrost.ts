@@ -523,12 +523,17 @@ export function buildSessions(
         key = `${step.msgId}|${bk}`;
         run = () => parse(v.verifyDkgR1(step.raw, bindings, now));
       } else if (step.type === 'dkg.finalize') {
-        const fins = s.steps.filter((x) => x.type === 'dkg.finalize' && trusted(x));
-        if (fins.length < 3) {
+        // One message per participant, the latest of each: a member who posts theirs again must
+        // not crowd another one out. This message stands in for its own sender, so a repost is
+        // checked as well as the one that replaced it.
+        const latest = new Map<number, GhStep>();
+        for (const x of s.steps) if (x.type === 'dkg.finalize' && trusted(x)) latest.set(x.from, x);
+        latest.set(step.from, step);
+        const three = [1, 2, 3].map((f) => latest.get(f)).filter((x): x is GhStep => x !== undefined);
+        if (three.length < 3) {
           step.check = 'waiting';
           continue;
         }
-        const three = fins.slice(-3);
         key = `${step.msgId}|${bk}|${three.map((x) => x.msgId).join(',')}`;
         run = () => parse(v.verifyDkgFinalize(JSON.stringify(three.map((x) => x.raw)), bindings));
       } else if (step.type === 'sign.done') {
