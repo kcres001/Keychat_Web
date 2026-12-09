@@ -840,6 +840,8 @@ export type KcGroupWorkerRequest =
       /** Hex / npub keys of contacts with an established Keychat 1.5 session. */
       memberPubkeys: string[];
     }
+  /** Sign a pasted `ghfrost/v1` message with the unlocked identity; returns `{ event }` (Nostr event JSON). */
+  | { reqId: string; type: 'ghfrost_sign'; envelopeJson: string }
   | { reqId: string; type: 'kc_group_send_text'; groupId: string; plaintext: string }
   | {
       reqId: string;

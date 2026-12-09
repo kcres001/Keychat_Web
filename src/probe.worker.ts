@@ -75,6 +75,7 @@ import initWasm, {
   kc_group_remove_member,
   kc_group_rename,
   kc_group_send_files,
+  ghfrost_sign_event,
   kc_group_send_text,
   kc_ingest_event,
   kc_list_friend_requests,
@@ -2910,6 +2911,8 @@ async function handle(req: WorkerRequest): Promise<Record<string, unknown>> {
           Date.now(),
         ),
       );
+    case 'ghfrost_sign':
+      return { event: ghfrost_sign_event(requireSession().mnemonic, req.envelopeJson, Date.now()) };
     case 'kc_group_send_text':
       return kcGroupFanOut<KcGroupPreparedMessage>((o) =>
         kc_group_send_text(CHAT_DB_NAME, o.dbKeyHex, req.groupId, req.plaintext, Date.now()),

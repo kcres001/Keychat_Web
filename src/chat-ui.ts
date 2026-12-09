@@ -97,6 +97,23 @@ import {
 } from './vault';
 import { t } from './i18n';
 import { coreText } from './core-text';
+import {
+  buildSessions,
+  checkConfig,
+  isGhfrostContent,
+  loadConfig,
+  loadVerifier,
+  myParticipant,
+  precheckOutgoing,
+  saveConfig,
+  upgradeConfig,
+  withPackageHistory,
+  verifierLoadError,
+  verifierState,
+  type GhfrostConfig,
+  type GhSession,
+  type GhStep,
+} from './ghfrost';
 
 type AnyChatRequest =
   | ChatWorkerRequest
@@ -714,6 +731,24 @@ const STYLE = `
 .kc-wcard-warn { margin-top: 6px; font-size: 12px; color: var(--kc-warn-text); background: var(--kc-warn-bg); border: 1px solid var(--kc-warn); border-radius: 6px; padding: 4px 8px; overflow-wrap: anywhere; }
 .kc-wcard-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; }
 .kc-wcard-actions .ok { color: var(--kc-ok-text); }
+/* gh-frost session cards (only --kc-* colours; every state also has a text label) */
+.kc-msg.kc-gh-wrap { align-self: stretch; max-width: min(100%, 720px); }
+.kc-bubble.kc-gh-card { background: var(--kc-panel); color: var(--kc-text); border: 1px solid var(--kc-border); }
+.kc-badge.kc-gh-bad { color: var(--kc-danger-text); border-color: var(--kc-danger-border); background: var(--kc-danger-bg); }
+.kc-gh-steps { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.kc-gh-step { border-top: 1px solid var(--kc-divider); padding-top: 6px; }
+.kc-gh-step-head { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; font-size: 13px; }
+.kc-gh-step-head .kc-btn { margin-left: auto; }
+.kc-gh-who { font-weight: 600; color: var(--kc-strong); }
+.kc-gh-state { font-size: 12px; }
+.kc-gh-state.ok { color: var(--kc-ok-text); }
+.kc-gh-state.warn { color: var(--kc-warn-text); }
+.kc-gh-state.bad { color: var(--kc-danger-text); font-weight: 600; }
+.kc-gh-state.muted, .kc-gh-time { color: var(--kc-muted); font-size: 12px; }
+.kc-gh-why { color: var(--kc-danger-text); }
+.kc-gh-msg { font-size: 12px; max-height: 6em; overflow: auto; }
+.kc-gh-bind { margin-top: 6px; }
+.kc-gh-bind .kc-gh-who { min-width: 7.5em; font-weight: 500; }
 .kc-wcard-actions .fail { color: var(--kc-danger-text); overflow-wrap: anywhere; }
 .kc-wallet-total { font-size: 28px; font-weight: 700; color: var(--kc-strong); line-height: 1.2; overflow-wrap: anywhere; }
 .kc-wallet-box { border: 1px solid var(--kc-border); background: var(--kc-bg); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 12px; word-break: break-all; max-height: 110px; overflow-y: auto; user-select: all; }
@@ -3329,6 +3364,28 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
     }
   }
 
+  /** Send one text message to a group (Signal fan-out or MLS) and show it in the conversation. */
+  async function sendGroupText(groupId: string, text: string): Promise<void> {
+    const myEpoch = epoch;
+    if (groupById(groupId)?.kind === 'mls') {
+      const data = await rpc<{ message: MlsGroupMessage }>(
+        { type: 'mls_group_send_text', groupId, plaintext: text },
+        SIGNAL_RELAY_RPC_TIMEOUT_MS,
+      );
+      if (epoch !== myEpoch) return;
+      adoptGroupResult(null, data.message, []);
+      void refreshGroups();
+      return;
+    }
+    const data = await rpc<KcGroupSendResponse>(
+      { type: 'kc_group_send_text', groupId, plaintext: text },
+      SIGNAL_RELAY_RPC_TIMEOUT_MS,
+    );
+    if (epoch !== myEpoch) return;
+    adoptGroupResult(null, data.message, data.skippedMembers);
+    void refreshGroups();
+  }
+
   function renderGroupConversation(groupId: string): void {
     if (!refs) return;
     const r = refs;
@@ -3347,28 +3404,13 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
     const msgList = h('div', { class: 'kc-msgs' });
     const banner = h('div', { class: 'kc-banner', role: 'status' });
 
+    const ghBtn = button('gh-frost', 'kc-small');
+    ghBtn.title = t("gh-frost 2-of-3 signing: send a message from the gh-frost CLI, set up this group's members and key");
+    ghBtn.onclick = () => openGhfrostDialog(groupId);
+
     const composer = buildComposer({
       isOpen: () => activeGroup === groupId,
-      sendText: async (text) => {
-        const myEpoch = epoch;
-        if (groupById(groupId)?.kind === 'mls') {
-          const data = await rpc<{ message: MlsGroupMessage }>(
-            { type: 'mls_group_send_text', groupId, plaintext: text },
-            SIGNAL_RELAY_RPC_TIMEOUT_MS,
-          );
-          if (epoch !== myEpoch) return;
-          adoptGroupResult(null, data.message, []);
-          void refreshGroups();
-          return;
-        }
-        const data = await rpc<KcGroupSendResponse>(
-          { type: 'kc_group_send_text', groupId, plaintext: text },
-          SIGNAL_RELAY_RPC_TIMEOUT_MS,
-        );
-        if (epoch !== myEpoch) return;
-        adoptGroupResult(null, data.message, data.skippedMembers);
-        void refreshGroups();
-      },
+      sendText: (text) => sendGroupText(groupId, text),
       sendFile: async (file) => {
         const myEpoch = epoch;
         if (groupById(groupId)?.kind === 'mls') {
@@ -3432,6 +3474,7 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
             : t("Signal group: each message is encrypted separately over the one-to-one Keychat 1.5 Signal session with every member and fanned out (sendAll)"),
           text: isMls ? t("MLS group") : t("Signal group"),
         }),
+        ghBtn,
         manageBtn,
       ]),
       msgList,
@@ -4870,19 +4913,352 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
 
   function groupMessageNodes(groupId: string): HTMLElement[] {
     const group = groupById(groupId);
-    return groupMessages.map((m) => {
-      // Lifecycle lines (created / renamed / removed / left / dissolved): a centred pill.
-      if (m.direction === 'system') return h('div', { class: 'kc-sys', 'data-direction': 'system', text: coreText(m.content) });
-      const out = m.direction === 'out';
-      return h('div', { class: `kc-msg ${m.direction}${m.status === 'failed' ? ' failed' : ''}` }, [
-        !out && h('div', { class: 'kc-sender', text: groupSenderName(group, m) }),
-        renderBubbleContent(m),
-        h('div', { class: 'kc-msg-meta' }, [
-          fmtTime(m.createdAtSec * 1000),
-          out && ' · ',
-          out && h('span', { class: 'sent', 'data-status': m.status, text: t("✓ Sent") }),
+    const gh = ghfrostSessions(groupId);
+    const nodes: HTMLElement[] = [];
+    for (const m of groupMessages) {
+      if (gh?.folded.has(m.msgId)) continue;
+      const session = gh?.byLastMsg.get(m.msgId);
+      if (session) {
+        nodes.push(h('div', { class: 'kc-msg kc-gh-wrap', 'data-ghfrost-session': session.sessionId }, [renderGhfrostCard(session, groupId)]));
+        continue;
+      }
+      nodes.push(groupMessageNode(group, m));
+    }
+    return nodes;
+  }
+
+  function groupMessageNode(group: UnifiedGroup | undefined, m: KcGroupMessage): HTMLElement {
+    // Lifecycle lines (created / renamed / removed / left / dissolved): a centred pill.
+    if (m.direction === 'system') return h('div', { class: 'kc-sys', 'data-direction': 'system', text: coreText(m.content) });
+    const out = m.direction === 'out';
+    return h('div', { class: `kc-msg ${m.direction}${m.status === 'failed' ? ' failed' : ''}` }, [
+      !out && h('div', { class: 'kc-sender', text: groupSenderName(group, m) }),
+      renderBubbleContent(m),
+      h('div', { class: 'kc-msg-meta' }, [
+        fmtTime(m.createdAtSec * 1000),
+        out && ' · ',
+        out && h('span', { class: 'sent', 'data-status': m.status, text: t("✓ Sent") }),
+      ]),
+    ]);
+  }
+
+  // ---- gh-frost cards (PLAN section 10) -------------------------------------------------------
+
+  /** gh-frost sessions of the open group, or null when it has no gh-frost message. */
+  function ghfrostSessions(groupId: string): ReturnType<typeof buildSessions> | null {
+    if (!me) return null;
+    const self = me.pubkeyHex;
+    const ghMsgs = groupMessages.filter(
+      (m) => m.direction !== 'system' && !m.wallet && !(m.files && m.files.length > 0) && isGhfrostContent(m.content),
+    );
+    if (ghMsgs.length === 0) return null;
+    if (verifierState() === 'loading') {
+      void loadVerifier().then(() => {
+        if (activeGroup === groupId && view === 'chat') renderMessages(false);
+      });
+    } else if (verifierState() === 'ready') {
+      void upgradeConfig(self, groupId).then((changed) => {
+        if (changed && activeGroup === groupId && view === 'chat') renderMessages(false);
+      }, () => undefined);
+    }
+    return buildSessions(
+      ghMsgs.map((m) => ({
+        msgId: m.msgId,
+        content: m.content,
+        senderPubkeyHex: m.direction === 'out' && m.senderPubkeyHex === '' ? self : m.senderPubkeyHex,
+        createdAtSec: m.createdAtSec,
+      })),
+      loadConfig(self, groupId),
+    );
+  }
+
+  function ghTypeLabel(type: string): string {
+    const labels: Record<string, string> = {
+      'dkg.init': t("DKG start"),
+      'dkg.r1': t("DKG round 1"),
+      'dkg.r2': t("DKG round 2 (encrypted shares)"),
+      'dkg.finalize': t("DKG result"),
+      'sign.propose': t("Signing request"),
+      'sign.approve': t("Approval (signature share)"),
+      'sign.reject': t("Rejection"),
+      'sign.done': t("Final signature"),
+      'refresh.init': t("Refresh start"),
+      'refresh.r1': t("Refresh round 1"),
+      'refresh.r2': t("Refresh round 2"),
+      'refresh.finalize': t("Refresh result"),
+    };
+    return labels[type] ?? type;
+  }
+
+  function ghSessionTitle(s: GhSession): string {
+    if (s.family === 'dkg') return t("gh-frost key generation (DKG)");
+    if (s.family === 'refresh') return t("gh-frost key share refresh");
+    if (s.family === 'sign') return s.signKind === 'tag' ? t("gh-frost: sign a tag") : t("gh-frost: sign a commit");
+    return 'gh-frost';
+  }
+
+  /** Who participant `index` is in this group (bindings → member name). */
+  function ghParticipantName(groupId: string, index: number): string {
+    const cfg = me ? loadConfig(me.pubkeyHex, groupId) : null;
+    const pk = cfg?.bindings[String(index) as '1' | '2' | '3'];
+    if (!pk) return t("Participant {0}", index);
+    if (me && pk === me.pubkeyHex) return t("Participant {0} (me)", index);
+    const member = groupById(groupId)?.members.find((x) => x.nostrPubkey === pk);
+    return t("Participant {0} ({1})", index, member ? memberName(member) : shortHex(pk));
+  }
+
+  function ghAuthText(st: GhStep): { text: string; cls: string } {
+    switch (st.auth) {
+      case 'ok':
+        return { text: t("✓ sender verified"), cls: 'ok' };
+      case 'unbound':
+        return { text: t("signature valid, members not set up"), cls: 'warn' };
+      case 'unsigned':
+        return { text: t("⚠ not signed by the sender"), cls: 'warn' };
+      case 'mismatch':
+        return { text: t("✗ signed by someone other than the chat sender"), cls: 'bad' };
+      default:
+        return { text: t("✗ sender check failed ({0})", st.code ?? '?'), cls: 'bad' };
+    }
+  }
+
+  function ghCheckText(st: GhStep): { text: string; cls: string } | null {
+    switch (st.check) {
+      case 'ok':
+        return { text: t("✓ verified"), cls: 'ok' };
+      case 'fail':
+        return { text: t("✗ {0}", st.code ?? t("failed")), cls: 'bad' };
+      case 'needs_pkg':
+        return { text: t("needs the group's public key package"), cls: 'warn' };
+      case 'waiting':
+        return { text: t("waiting for the other messages"), cls: 'muted' };
+      default:
+        return null;
+    }
+  }
+
+  function renderGhfrostCard(s: GhSession, groupId: string): HTMLElement {
+    const state = verifierState();
+    const cfg = me ? loadConfig(me.pubkeyHex, groupId) : null;
+    const notes: Child[] = [];
+    if (state === 'missing') notes.push(h('div', { class: 'kc-wcard-warn', text: t("The gh-frost verifier is not built into this app: nothing below is verified.") }));
+    else if (state === 'failed') notes.push(h('div', { class: 'kc-wcard-warn', text: t("The gh-frost verifier failed to load: {0}", verifierLoadError()) }));
+    else if (state === 'loading') notes.push(h('div', { class: 'kc-wcard-line', text: t("Loading the gh-frost verifier…") }));
+    if (state === 'ready' && !cfg) {
+      const setup = button(t("Set up gh-frost"), 'kc-small');
+      setup.onclick = () => openGhfrostDialog(groupId);
+      notes.push(h('div', { class: 'kc-wcard-warn' }, [t("This group's gh-frost members are not set up on this device, so the senders are not authenticated."), ' ', setup]));
+    }
+    if (state === 'ready' && cfg && s.refreshComplete && s.refreshPkgSaved === false) {
+      const setup = button(t("Add the new key package"), 'kc-small');
+      setup.onclick = () => openGhfrostDialog(groupId);
+      notes.push(h('div', { class: 'kc-wcard-warn' }, [t("This device's key package is from before this refresh, so signatures made after it cannot be checked yet. Paste the package from gh-frost reshare finalize --pubkey-pkg-out; the old one is kept for earlier signatures."), ' ', setup]));
+    }
+    if (s.needPkgSha256) notes.push(h('div', { class: 'kc-wcard-warn', text: t("This session was signed after a share refresh: its key package ({0}…) is not saved on this device.", s.needPkgSha256.slice(0, 12)) }));
+    else if (s.needPkgBeforeRefresh) notes.push(h('div', { class: 'kc-wcard-warn', text: t("This session was signed before a share refresh: the key package from that time is not saved on this device.") }));
+    else if (s.checkedBeforeRefresh) notes.push(h('div', { class: 'kc-wcard-line', text: t("Checked with the key package from before the share refresh.") }));
+
+    // A failed message is always shown, also next to a completed session (e.g. a spoofed extra).
+    const status: Child[] = [];
+    if (s.verified) status.push(h('span', { class: 'kc-badge kc-ok', text: t("✓ Verified 2-of-3 group signature") }));
+    else if (s.dkgComplete) status.push(h('span', { class: 'kc-badge kc-ok', text: t("✓ All three agree on the group key") }));
+    else if (s.refreshComplete) status.push(h('span', { class: 'kc-badge kc-ok', text: t("✓ Shares refreshed, group key unchanged") }));
+    if (s.steps.some((x) => x.auth === 'bad' || x.auth === 'mismatch' || x.check === 'fail')) {
+      status.push(h('span', { class: 'kc-badge kc-gh-bad', text: t("✗ A message failed verification") }));
+    }
+    if (status.length === 0) status.push(h('span', { class: 'kc-badge kc-info', text: t("In progress") }));
+
+    const rows = s.steps.map((st) => {
+      const auth = ghAuthText(st);
+      const check = ghCheckText(st);
+      const copy = button(t("Copy"), 'kc-small');
+      copy.setAttribute('aria-label', t("Copy the {0} message of {1} for the gh-frost CLI", ghTypeLabel(st.type), ghParticipantName(groupId, st.from)));
+      copy.onclick = async () => {
+        toast((await copyText(st.raw)) ? t("Copied: paste it into the gh-frost CLI") : t("Copy failed"));
+      };
+      const extra: Child[] = [];
+      if (st.type === 'sign.propose' && st.check === 'ok') {
+        extra.push(h('div', { class: 'kc-wcard-line', text: s.signKind === 'tag'
+          ? t("Tagged commit and its group signature: only the gh-frost CLI can check these (approve / verify-propose).")
+          : t("Tree and parent signature: only the gh-frost CLI can check these (approve / verify-propose).") }));
+        if (typeof st.facts.message === 'string') extra.push(h('div', { class: 'kc-wcard-memo kc-gh-msg', text: st.facts.message.trim() }));
+      }
+      if (st.type === 'sign.approve' && st.check === 'ok' && Array.isArray(st.facts.signing_set)) {
+        extra.push(h('div', { class: 'kc-wcard-line', text: t("Signers: {0}", (st.facts.signing_set as number[]).join(' + ')) }));
+      }
+      if (st.type === 'sign.done' && typeof st.facts.object_oid === 'string') {
+        extra.push(h('div', { class: 'kc-wcard-line kc-mono', text: t("Object {0} (its id is checked by the CLI, not here)", st.facts.object_oid) }));
+      }
+      if (st.type === 'refresh.finalize' && st.check === 'ok' && typeof st.facts.pubkey_pkg_sha256 === 'string') {
+        extra.push(h('div', { class: 'kc-wcard-line kc-mono', text: t("New key package {0}…", st.facts.pubkey_pkg_sha256.slice(0, 12)) }));
+      }
+      if ((st.type === 'dkg.finalize' || st.type === 'refresh.finalize') && st.check === 'ok' && typeof st.facts.group_fp === 'string') {
+        extra.push(h('div', { class: 'kc-wcard-line kc-mono', text: t("Group key {0}", st.facts.group_fp) }));
+      }
+      if (st.auth === 'mismatch') {
+        const poster = groupById(groupId)?.members.find((x) => x.nostrPubkey === st.postedBy);
+        const posterName = me && st.postedBy === me.pubkeyHex ? t("Me") : poster ? memberName(poster) : shortHex(st.postedBy);
+        extra.push(h('div', { class: 'kc-wcard-line kc-gh-why', text: t("Posted in the group by {0}, not by the participant who signed it.", posterName) }));
+      }
+      const why = st.code === 'refresh_mismatch'
+        ? t("The three refresh results do not name the same group key and new key package.")
+        : st.code === 'refresh_other_group'
+          ? t("This refresh is for a different group key than the one set up here.")
+          : st.error ?? st.authError;
+      if (why && (st.check === 'fail' || st.auth === 'bad')) extra.push(h('div', { class: 'kc-wcard-line kc-gh-why', text: why }));
+      return h('li', { class: 'kc-gh-step' }, [
+        h('div', { class: 'kc-gh-step-head' }, [
+          h('span', { class: 'kc-gh-who', text: ghParticipantName(groupId, st.from) }),
+          h('span', { text: ghTypeLabel(st.type) }),
+          h('span', { class: `kc-gh-state ${auth.cls}`, text: auth.text }),
+          check && h('span', { class: `kc-gh-state ${check.cls}`, text: check.text }),
+          h('span', { class: 'kc-gh-time', text: fmtTime(st.createdAtSec * 1000) }),
+          copy,
         ]),
+        ...extra,
       ]);
+    });
+
+    return h('div', { class: 'kc-bubble kc-wallet kc-gh-card' }, [
+      h('div', { class: 'kc-wcard-head' }, [
+        h('strong', { text: ghSessionTitle(s) }),
+        ...status,
+      ]),
+      h('div', { class: 'kc-wcard-line kc-mono', title: s.sessionId, text: t("Session {0}", s.sessionId.slice(0, 8)) }),
+      ...notes,
+      h('ol', { class: 'kc-gh-steps' }, rows),
+    ]);
+  }
+
+  /** Send a gh-frost CLI message to the group, and set up the group's members and key. */
+  function openGhfrostDialog(groupId: string): void {
+    const group = groupById(groupId);
+    if (!group || !me) return;
+    const self = me.pubkeyHex;
+    const myEpoch = epoch;
+    void loadVerifier();
+    openModal(t("gh-frost · {0}", group.name), (close) => {
+      const cfg = loadConfig(self, groupId);
+      const joined = group.participation === 'joined';
+
+      // -- send -----------------------------------------------------------------------------
+      const sendErr = h('div', { class: 'kc-error', role: 'alert' });
+      const pasteArea = h('textarea', {
+        class: 'kc-input kc-mono',
+        rows: '5',
+        'aria-label': t("gh-frost message to send"),
+        placeholder: t("Paste the JSON that the gh-frost CLI printed (dkg / propose / approve / reject / done)"),
+      });
+      const sendBtn = button(t("Sign and send"), 'kc-primary kc-small');
+      sendBtn.disabled = !joined;
+      sendBtn.onclick = () =>
+        void withBusy(sendBtn, t("Sending…"), async () => {
+          sendErr.textContent = '';
+          const text = pasteArea.value.trim();
+          const pre = precheckOutgoing(text, loadConfig(self, groupId), self);
+          if (!pre.ok) {
+            sendErr.textContent =
+              pre.reason === 'signed_event'
+                ? t("This is already a signed event. Paste the CLI output itself; it is signed with your Keychat identity here.")
+                : pre.reason === 'wrong_from'
+                  ? t("This message is from participant {0}, but you are participant {1} in this group's setup.", pre.from ?? '?', pre.mine ?? '?')
+                  : t("This is not a gh-frost (ghfrost/v1) message.");
+            return;
+          }
+          try {
+            const { event } = await rpc<{ event: string }>({ type: 'ghfrost_sign', envelopeJson: text });
+            if (epoch !== myEpoch) return;
+            await sendGroupText(groupId, event);
+            if (epoch !== myEpoch) return;
+            toast(t("Sent the {0} to the group", ghTypeLabel(pre.type)));
+            close();
+          } catch (err) {
+            if (epoch === myEpoch) sendErr.textContent = t("Sending failed: {0}", errText(err));
+          }
+        });
+
+      // -- setup ----------------------------------------------------------------------------
+      const setupErr = h('div', { class: 'kc-error', role: 'alert' });
+      const setupInfo = h('div', { class: 'kc-muted kc-mono', role: 'status', style: 'overflow-wrap:anywhere' });
+      const keptCount = cfg?.pkgHistory?.length ?? 0;
+      const keptInfo = h('div', { class: 'kc-muted', text: keptCount > 0 ? t("Earlier key packages kept for signatures from before a share refresh: {0}", keptCount) : '' });
+      const selects = (['1', '2', '3'] as const).map((idx) => {
+        const sel = h('select', { class: 'kc-input', 'aria-label': t("Participant {0}", idx) });
+        sel.append(h('option', { value: '', text: t("— choose a member —") }));
+        for (const m of group.members) {
+          const label = m.nostrPubkey === self ? t("{0} (me)", memberName(m)) : memberName(m);
+          sel.append(h('option', { value: m.nostrPubkey, text: `${label} · ${shortHex(m.nostrPubkey)}` }));
+        }
+        sel.value = cfg?.bindings[idx] ?? '';
+        return sel;
+      });
+      const pkgArea = h('textarea', {
+        class: 'kc-input kc-mono',
+        rows: '3',
+        'aria-label': t("Public key package"),
+        placeholder: t("Public key package (base64) from gh-frost dkg finalize --pubkey-pkg-out (after a share refresh: reshare finalize --pubkey-pkg-out); leave empty until the DKG is done"),
+      });
+      pkgArea.value = cfg?.pkgB64 ?? '';
+      const saveBtn = button(t("Check and save"), 'kc-primary kc-small');
+      saveBtn.onclick = () =>
+        void withBusy(saveBtn, t("Checking…"), async () => {
+          setupErr.textContent = '';
+          setupInfo.textContent = '';
+          const [b1, b2, b3] = selects.map((s) => s.value);
+          if (!b1 || !b2 || !b3) {
+            setupErr.textContent = t("Choose a member for each of the three participants.");
+            return;
+          }
+          const next: GhfrostConfig = { bindings: { '1': b1, '2': b2, '3': b3 }, pkgB64: pkgArea.value.trim() };
+          try {
+            const r = await checkConfig(next);
+            if (epoch !== myEpoch) return;
+            if (!r.ok) {
+              setupErr.textContent = t("Not saved: {0}", r.error ?? r.reject_code ?? '?');
+              return;
+            }
+            const fp = typeof r.group_fp === 'string' ? r.group_fp : undefined;
+            const { cfg: toSave, kept, added } = await withPackageHistory(loadConfig(self, groupId), next, fp);
+            if (epoch !== myEpoch) return;
+            saveConfig(self, groupId, toSave);
+            setupInfo.textContent = fp
+              ? t("Saved. Group key {0}: compare it with what gh-frost printed.", fp)
+              : t("Saved. Add the public key package after the DKG to verify signatures.");
+            if (added) setupInfo.textContent += ' ' + t("The previous key package of this group key is kept too, so signatures from both sides of a share refresh can be checked.");
+            keptInfo.textContent = kept > 0 ? t("Earlier key packages kept for signatures from before a share refresh: {0}", kept) : '';
+            if (myParticipant(next, self) === 0) setupErr.textContent = t("Note: you are not one of the three participants.");
+            if (activeGroup === groupId) renderMessages(false);
+          } catch (err) {
+            if (epoch === myEpoch) setupErr.textContent = t("Not saved: {0}", errText(err));
+          }
+        });
+      const clearBtn = button(t("Remove the setup"), 'kc-small');
+      clearBtn.disabled = !cfg;
+      clearBtn.onclick = () => {
+        saveConfig(self, groupId, null);
+        if (activeGroup === groupId) renderMessages(false);
+        close();
+      };
+
+      const state = verifierState();
+      const mine = myParticipant(cfg, self);
+      return [
+        state === 'missing'
+          ? h('div', { class: 'kc-warnbox', text: t("The gh-frost verifier is not built into this app (scripts/build-ghfrost-verify.ps1). Messages can be sent but not verified.") })
+          : null,
+        h('div', { class: 'kc-muted', text: t("Only the gh-frost CLI holds key shares and signs. Here you post its messages to the group, signed with your Keychat identity, and everyone's messages are checked.") }),
+        h('label', { class: 'kc-label', text: mine ? t("Send a message (you are participant {0})", mine) : t("Send a message") }),
+        pasteArea,
+        h('div', { class: 'kc-row', style: 'margin-top:6px' }, [sendBtn]),
+        sendErr,
+        h('label', { class: 'kc-label', style: 'margin-top:12px', text: t("This group's setup (this device only, not in backups)") }),
+        ...selects.map((sel, i) => h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who', text: t("Participant {0}", i + 1) }), h('div', { class: 'kc-grow' }, [sel])])),
+        pkgArea,
+        keptInfo,
+        h('div', { class: 'kc-row', style: 'margin-top:6px' }, [saveBtn, clearBtn]),
+        setupInfo,
+        setupErr,
+      ];
     });
   }
 

@@ -3,3 +3,4 @@ dist/
 src/pkg/
 rust/w0-probe/target/
 *.log
+src/pkg-ghfrost/

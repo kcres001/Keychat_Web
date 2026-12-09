@@ -888,6 +888,40 @@ pub fn identity_from_mnemonic(mnemonic: &str) -> Result<String, JsValue> {
     to_json_string(pubkey_json(&keys.public_key())?)
 }
 
+/// Event kind of the gh-frost messages this client signs. Not kind 1: a kind-1 event is a public
+/// note, so a group member could republish it and publicly tie this npub to the shell GitHub
+/// account. gh-frost's verification does not depend on the kind (the id covers it), and kinds
+/// 20000-29999 are ephemeral, so relays do not keep them.
+const GHFROST_WEB_EVENT_KIND: u16 = 29_591;
+
+/// Sign a `ghfrost/v1` envelope (as pasted from the gh-frost CLI) with the identity of
+/// `mnemonic`, as the content of a Nostr event that gh-frost's `verify-*` accept. Only one JSON
+/// object whose `proto` is `ghfrost/v1` and whose `from` is 1, 2 or 3 is ever signed.
+#[wasm_bindgen]
+pub fn ghfrost_sign_event(mnemonic: &str, envelope_json: &str, now_ms: f64) -> Result<String, JsValue> {
+    let content = envelope_json.trim();
+    let value: Value =
+        serde_json::from_str(content).map_err(|e| js_err("gh-frost message is not JSON", e))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| JsValue::from_str("gh-frost message is not a JSON object"))?;
+    if obj.get("proto").and_then(Value::as_str) != Some("ghfrost/v1") {
+        return Err(JsValue::from_str("not a ghfrost/v1 message"));
+    }
+    if !matches!(obj.get("from").and_then(Value::as_u64), Some(1..=3)) {
+        return Err(JsValue::from_str("ghfrost/v1 message without a participant number 1-3"));
+    }
+    if !now_ms.is_finite() || now_ms <= 0.0 {
+        return Err(JsValue::from_str("invalid time"));
+    }
+    let keys = keys_from_mnemonic(mnemonic)?;
+    let event = EventBuilder::new(Kind::from(GHFROST_WEB_EVENT_KIND), content)
+        .custom_created_at(Timestamp::from((now_ms / 1000.0) as u64))
+        .sign_with_keys(&keys)
+        .map_err(|e| js_err("sign gh-frost event", e))?;
+    Ok(event.as_json())
+}
+
 /// Strictly validate a 64-hex or `npub1...` public key.
 #[wasm_bindgen]
 pub fn parse_pubkey(input: &str) -> Result<String, JsValue> {
