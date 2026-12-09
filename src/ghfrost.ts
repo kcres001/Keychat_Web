@@ -1,5 +1,5 @@
 // gh-frost group messages (PLAN section 10): recognise them in a group's text messages, verify
-// them with gh-frost's own key-less checks compiled to wasm (src/pkg-ghfrost, built by
+// them with gh-frost's own key-less checks (its wasm/ crate, built into src/pkg-ghfrost by
 // scripts/build-ghfrost-verify.ps1 and loaded only when a group shows one), and group them into
 // one card per session. Nothing here holds a key share or signs git objects: that stays with the
 // gh-frost CLI on each member's computer.
@@ -10,28 +10,29 @@ declare global {
   }
 }
 
-/** The JS exports of gh-frost-verify-wasm (all return one JSON object as a string). */
+/** The JS exports of gh-frost's wasm crate (all return one JSON object as a string). */
 interface VerifierModule {
   default: (input?: unknown) => Promise<unknown>;
-  checkGroupConfig(bindings?: string | null, pkg?: string | null): string;
-  verifyNostrEvent(input: string, bindings?: string | null): string;
-  verifyDkgR1(msg: string, bindings: string | null | undefined, now: number): string;
-  verifyDkgFinalize(msgs: string[], bindings: string | null | undefined, now: number): string;
-  verifyProposeEnvelope(pkg: string, proposal: string, bindings: string | null | undefined, now: number): string;
-  verifyApproveShare(pkg: string, proposal: string, approve: string, bindings: string | null | undefined, now: number): string;
-  verifyDoneSshsig(pkg: string, proposal: string, done: string, bindings: string | null | undefined, now: number): string;
+  parsePublicKeyPackage(pkg: string): string;
+  verifyNostrEvent(event: string, bindings?: string | null): string;
+  verifyDkgR1(msg: string, bindings?: string | null, now?: number | null): string;
+  verifyDkgFinalize(msgsJsonArray: string, bindings?: string | null): string;
+  verifyProposeEnvelope(pkg: string, proposal: string, shellName: string, shellEmail: string, bindings?: string | null, now?: number | null): string;
+  verifyApproveShare(pkg: string, proposal: string, approve: string, bindings?: string | null, now?: number | null): string;
+  /** `keyOrPkg`: the group's `ssh-ed25519 ...` line or its public key package. */
+  verifyDoneSshsig(keyOrPkg: string, proposal: string, done: string, bindings?: string | null): string;
 }
 
-/** What every check returns: `ok`, `error`, `reject_code` plus check-specific fields. */
+/** What every check returns: `ok`, `code`, `error` plus check-specific fields. */
 export interface CheckResult {
   ok: boolean;
+  code: string | null;
   error: string | null;
-  reject_code: string | null;
   [field: string]: unknown;
 }
 
 // Optional at build time: an empty map when src/pkg-ghfrost has not been built.
-const verifierLoaders = import.meta.glob<VerifierModule>('./pkg-ghfrost/ghfrost_verify_wasm.js');
+const verifierLoaders = import.meta.glob<VerifierModule>('./pkg-ghfrost/gh_frost_wasm.js');
 
 let verifier: VerifierModule | null = null;
 let verifierLoading: Promise<VerifierModule | null> | null = null;
@@ -89,6 +90,15 @@ interface Peeked {
   bodyPkgSha256?: string;
 }
 
+/** A ghfrost/v1 message posted as is, not wrapped in a signed Nostr event. */
+function isBareMessage(content: string): boolean {
+  try {
+    return (JSON.parse(content) as Record<string, unknown>).proto === 'ghfrost/v1';
+  } catch {
+    return false;
+  }
+}
+
 /** Read type / session / sender of a message without trusting it (for grouping only). */
 function peek(content: string): Peeked | null {
   try {
@@ -135,6 +145,14 @@ export interface GhfrostConfig {
    * against the package of that time.
    */
   pkgHistory?: SavedPkg[];
+  /** The group's OpenSSH public key line (`ssh-ed25519 ...`): enough to check a final signature. */
+  groupKey?: string;
+  /**
+   * The shell GitHub account the group signs for (`--shell-name` / `--shell-email` of the CLI):
+   * a proposal is only checked against them, so it cannot carry a member's own identity.
+   */
+  shellName?: string;
+  shellEmail?: string;
 }
 
 /** SHA-256 (hex) of the raw bytes of a base64 public key package. */
@@ -147,17 +165,21 @@ export async function pkgSha256(b64: string): Promise<string> {
 }
 
 /**
- * The configuration to save after `checkConfig(next)` passed with group key `groupFp`: a new
- * package of the same group key moves the previous one into `pkgHistory`; a different group key
- * starts over. `kept` is how many earlier packages the result keeps.
+ * The configuration to save after `checkConfig(next)` passed with group key `groupFp` (OpenSSH
+ * line `groupKey`): a new package of the same group key moves the previous one into `pkgHistory`;
+ * a different group key starts over. `kept` is how many earlier packages the result keeps.
  */
 export async function withPackageHistory(
   prev: GhfrostConfig | null,
   next: GhfrostConfig,
   groupFp: string | undefined,
+  groupKey?: string,
 ): Promise<{ cfg: GhfrostConfig; kept: number; added: boolean }> {
   const pkg = next.pkgB64.trim();
-  if (!pkg || !groupFp) return { cfg: { bindings: next.bindings, pkgB64: pkg }, kept: 0, added: false };
+  const shell: Pick<GhfrostConfig, 'shellName' | 'shellEmail'> = {};
+  if (next.shellName?.trim()) shell.shellName = next.shellName.trim();
+  if (next.shellEmail?.trim()) shell.shellEmail = next.shellEmail.trim();
+  if (!pkg || !groupFp) return { cfg: { bindings: next.bindings, pkgB64: pkg, ...shell }, kept: 0, added: false };
   const sha = await pkgSha256(pkg);
   let history: SavedPkg[] = [];
   let added = false;
@@ -173,7 +195,8 @@ export async function withPackageHistory(
     }
     history = history.filter((x) => x.sha256 !== sha);
   }
-  const cfg: GhfrostConfig = { bindings: next.bindings, pkgB64: pkg, pkgSha256: sha, groupFp };
+  const cfg: GhfrostConfig = { bindings: next.bindings, pkgB64: pkg, pkgSha256: sha, groupFp, ...shell };
+  if (groupKey) cfg.groupKey = groupKey;
   if (history.length > 0) cfg.pkgHistory = history;
   return { cfg, kept: history.length, added };
 }
@@ -206,26 +229,40 @@ export function saveConfig(myPubkeyHex: string, groupId: string, cfg: GhfrostCon
   checkCache.clear();
 }
 
-/** Validate a configuration with gh-frost's own rules before saving it. */
+/**
+ * Validate a configuration before saving it: three different members, and the package with
+ * gh-frost's own parser (which reports `group_fp` and `openssh_pubkey`).
+ */
 export async function checkConfig(cfg: GhfrostConfig): Promise<CheckResult> {
+  const b = [cfg.bindings['1'], cfg.bindings['2'], cfg.bindings['3']];
+  if (b.some((x) => !/^[0-9a-f]{64}$/.test(x)) || new Set(b).size !== 3) {
+    return { ok: false, code: 'bindings_invalid', error: 'the three participants must be three different members' };
+  }
+  if (Boolean(cfg.shellName?.trim()) !== Boolean(cfg.shellEmail?.trim())) {
+    return { ok: false, code: 'shell_incomplete', error: 'give both the shell account name and email, or neither' };
+  }
+  const pkg = cfg.pkgB64.trim();
+  if (!pkg) return { ok: true, code: null, error: null };
   const v = await loadVerifier();
   if (!v) throw new Error('gh-frost verifier is not available');
-  return parse(v.checkGroupConfig(JSON.stringify(cfg.bindings), cfg.pkgB64.trim() || undefined));
+  return parse(v.parsePublicKeyPackage(pkg));
 }
 
 /**
- * Add the package hash and group key to a setup saved before share refreshes were handled.
+ * Add the package hash, group key and its OpenSSH line to a setup saved before they were kept.
  * Returns true when it saved an upgraded setup.
  */
 export async function upgradeConfig(myPubkeyHex: string, groupId: string): Promise<boolean> {
   const cfg = loadConfig(myPubkeyHex, groupId);
-  if (!cfg || cfg.pkgSha256 || !cfg.pkgB64.trim()) return false;
-  const r = await checkConfig(cfg);
-  if (!r.ok || typeof r.group_fp !== 'string') return false;
+  if (!cfg || (cfg.pkgSha256 && cfg.groupKey) || !cfg.pkgB64.trim()) return false;
+  const v = await loadVerifier();
+  if (!v) return false;
+  const r = parse(v.parsePublicKeyPackage(cfg.pkgB64.trim()));
+  if (!r.ok || typeof r.group_fp !== 'string' || typeof r.openssh_pubkey !== 'string') return false;
   const sha = await pkgSha256(cfg.pkgB64);
   const now = loadConfig(myPubkeyHex, groupId);
-  if (!now || now.pkgB64 !== cfg.pkgB64 || now.pkgSha256) return false;
-  saveConfig(myPubkeyHex, groupId, { ...now, pkgSha256: sha, groupFp: r.group_fp });
+  if (!now || now.pkgB64 !== cfg.pkgB64 || (now.pkgSha256 && now.groupKey)) return false;
+  saveConfig(myPubkeyHex, groupId, { ...now, pkgSha256: sha, groupFp: r.group_fp, groupKey: r.openssh_pubkey });
   return true;
 }
 
@@ -255,10 +292,11 @@ export interface GhMessage {
 export type AuthState = 'ok' | 'unbound' | 'unsigned' | 'mismatch' | 'bad';
 /**
  * The type-specific check: `ok` / `fail`; `needs_pkg` no public key package configured;
+ * `needs_shell` a proposal, but no shell account name / email configured;
  * `waiting` its counterpart is not there yet (e.g. approve without propose, < 3 finalize);
  * `none` this type has no public check (only the sender is checked).
  */
-export type CheckState = 'ok' | 'fail' | 'needs_pkg' | 'waiting' | 'none';
+export type CheckState = 'ok' | 'fail' | 'needs_pkg' | 'needs_shell' | 'waiting' | 'none';
 
 export interface GhStep {
   msgId: string;
@@ -321,7 +359,7 @@ function bindingsKey(cfg: GhfrostConfig | null): string {
   return cfg ? `${cfg.bindings['1']}${cfg.bindings['2']}${cfg.bindings['3']}` : '-';
 }
 
-const FACT_SKIP = new Set(['ok', 'error', 'reject_code', 'envelope_json', 'session_id', 'from', 'type', 'signed', 'stage']);
+const FACT_SKIP = new Set(['ok', 'code', 'error', 'session_id', 'from', 'stage', 'inner_json', 'sender_bound']);
 
 function facts(r: CheckResult): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -332,7 +370,7 @@ function facts(r: CheckResult): Record<string, unknown> {
 function toCheck(r: CheckResult): CheckPart {
   return {
     check: r.ok ? 'ok' : 'fail',
-    code: r.ok ? undefined : (r.reject_code ?? undefined),
+    code: r.ok ? undefined : (r.code ?? undefined),
     error: r.ok ? undefined : (r.error ?? undefined),
     facts: facts(r),
   };
@@ -395,11 +433,15 @@ export function buildSessions(
       const ak = `${m.msgId}|${bk}`;
       let a = authCache.get(ak);
       if (!a) {
-        const outer = parse(v.verifyNostrEvent(m.content, bindings));
-        if (!outer.ok) a = { auth: 'bad', code: outer.reject_code ?? undefined, authError: outer.error ?? undefined };
-        else if (outer.signed !== true) a = { auth: 'unsigned' };
-        else if (outer.signer_pubkey !== m.senderPubkeyHex) a = { auth: 'mismatch' };
-        else a = { auth: bindings ? 'ok' : 'unbound' };
+        // A bare ghfrost/v1 message is not an event: the verifier refuses it outright when
+        // bindings are given, so tell it apart here.
+        if (isBareMessage(m.content)) a = { auth: 'unsigned' };
+        else {
+          const outer = parse(v.verifyNostrEvent(m.content, bindings));
+          if (!outer.ok) a = { auth: 'bad', code: outer.code ?? undefined, authError: outer.error ?? undefined };
+          else if (outer.pubkey_hex !== m.senderPubkeyHex) a = { auth: 'mismatch' };
+          else a = { auth: bindings ? 'ok' : 'unbound' };
+        }
         authCache.set(ak, a);
       }
       Object.assign(step, a);
@@ -488,16 +530,37 @@ export function buildSessions(
         }
         const three = fins.slice(-3);
         key = `${step.msgId}|${bk}|${three.map((x) => x.msgId).join(',')}`;
-        run = () => parse(v.verifyDkgFinalize(three.map((x) => x.raw), bindings, now));
-      } else if (step.type === 'sign.propose' || step.type === 'sign.approve' || step.type === 'sign.done') {
+        run = () => parse(v.verifyDkgFinalize(JSON.stringify(three.map((x) => x.raw)), bindings));
+      } else if (step.type === 'sign.done') {
+        // The final signature is a plain Ed25519 signature of the group key: any package of
+        // that key (or its OpenSSH line) checks it, whatever share refresh came between.
+        const keyOrPkg = cfg?.groupKey || pkg || saved[0]?.b64 || '';
+        if (!keyOrPkg) {
+          step.check = 'needs_pkg';
+          continue;
+        }
+        const prop = find('sign.propose');
+        if (!prop) {
+          step.check = 'waiting';
+          continue;
+        }
+        key = `${step.msgId}|${bk}|${keyOrPkg.length}:${keyOrPkg.slice(-24)}|${prop.msgId}`;
+        run = () => parse(v.verifyDoneSshsig(keyOrPkg, prop.raw, step.raw, bindings));
+      } else if (step.type === 'sign.propose' || step.type === 'sign.approve') {
         if (!pkg) {
           step.check = 'needs_pkg';
           continue;
         }
         const pk = `${pkg.length}:${pkg.slice(-24)}`;
         if (step.type === 'sign.propose') {
-          key = `${step.msgId}|${bk}|${pk}`;
-          run = () => parse(v.verifyProposeEnvelope(pkg, step.raw, bindings, now));
+          const shellName = cfg?.shellName ?? '';
+          const shellEmail = cfg?.shellEmail ?? '';
+          if (!shellName || !shellEmail) {
+            step.check = 'needs_shell';
+            continue;
+          }
+          key = `${step.msgId}|${bk}|${pk}|${shellName}<${shellEmail}>`;
+          run = () => parse(v.verifyProposeEnvelope(pkg, step.raw, shellName, shellEmail, bindings, now));
         } else {
           const prop = find('sign.propose');
           if (!prop) {
@@ -505,9 +568,7 @@ export function buildSessions(
             continue;
           }
           key = `${step.msgId}|${bk}|${pk}|${prop.msgId}`;
-          run = step.type === 'sign.approve'
-            ? () => parse(v.verifyApproveShare(pkg, prop.raw, step.raw, bindings, now))
-            : () => parse(v.verifyDoneSshsig(pkg, prop.raw, step.raw, bindings, now));
+          run = () => parse(v.verifyApproveShare(pkg, prop.raw, step.raw, bindings, now));
         }
       }
       if (!run) continue;

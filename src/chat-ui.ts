@@ -5030,6 +5030,8 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         return { text: t("✗ {0}", st.code ?? t("failed")), cls: 'bad' };
       case 'needs_pkg':
         return { text: t("needs the group's public key package"), cls: 'warn' };
+      case 'needs_shell':
+        return { text: t("needs the shell account's name and email (group setup)"), cls: 'warn' };
       case 'waiting':
         return { text: t("waiting for the other messages"), cls: 'muted' };
       default:
@@ -5081,7 +5083,8 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         extra.push(h('div', { class: 'kc-wcard-line', text: s.signKind === 'tag'
           ? t("Tagged commit and its group signature: only the gh-frost CLI can check these (approve / verify-propose).")
           : t("Tree and parent signature: only the gh-frost CLI can check these (approve / verify-propose).") }));
-        if (typeof st.facts.message === 'string') extra.push(h('div', { class: 'kc-wcard-memo kc-gh-msg', text: st.facts.message.trim() }));
+        // The verifier makes control and bidi characters visible in `sanitized_message`.
+        if (typeof st.facts.sanitized_message === 'string') extra.push(h('div', { class: 'kc-wcard-memo kc-gh-msg', text: st.facts.sanitized_message.trim() }));
       }
       if (st.type === 'sign.approve' && st.check === 'ok' && Array.isArray(st.facts.signing_set)) {
         extra.push(h('div', { class: 'kc-wcard-line', text: t("Signers: {0}", (st.facts.signing_set as number[]).join(' + ')) }));
@@ -5199,6 +5202,12 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         placeholder: t("Public key package (base64) from gh-frost dkg finalize --pubkey-pkg-out (after a share refresh: reshare finalize --pubkey-pkg-out); leave empty until the DKG is done"),
       });
       pkgArea.value = cfg?.pkgB64 ?? '';
+      // The shell GitHub account (gh-frost --shell-name / --shell-email): proposals are checked
+      // against it, so a commit cannot carry a member's own name or email.
+      const shellNameInput = h('input', { class: 'kc-input', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': t("Shell account name"), placeholder: t("Shell account name (gh-frost --shell-name)") });
+      shellNameInput.value = cfg?.shellName ?? '';
+      const shellEmailInput = h('input', { class: 'kc-input', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': t("Shell account email"), placeholder: t("Shell account email (gh-frost --shell-email)") });
+      shellEmailInput.value = cfg?.shellEmail ?? '';
       const saveBtn = button(t("Check and save"), 'kc-primary kc-small');
       saveBtn.onclick = () =>
         void withBusy(saveBtn, t("Checking…"), async () => {
@@ -5209,16 +5218,27 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
             setupErr.textContent = t("Choose a member for each of the three participants.");
             return;
           }
-          const next: GhfrostConfig = { bindings: { '1': b1, '2': b2, '3': b3 }, pkgB64: pkgArea.value.trim() };
+          const next: GhfrostConfig = {
+            bindings: { '1': b1, '2': b2, '3': b3 },
+            pkgB64: pkgArea.value.trim(),
+            shellName: shellNameInput.value.trim(),
+            shellEmail: shellEmailInput.value.trim(),
+          };
           try {
             const r = await checkConfig(next);
             if (epoch !== myEpoch) return;
             if (!r.ok) {
-              setupErr.textContent = t("Not saved: {0}", r.error ?? r.reject_code ?? '?');
+              setupErr.textContent =
+                r.code === 'bindings_invalid'
+                  ? t("Choose three different members for the three participants.")
+                  : r.code === 'shell_incomplete'
+                    ? t("Give both the shell account's name and email, or leave both empty.")
+                    : t("Not saved: {0}", r.error ?? r.code ?? '?');
               return;
             }
             const fp = typeof r.group_fp === 'string' ? r.group_fp : undefined;
-            const { cfg: toSave, kept, added } = await withPackageHistory(loadConfig(self, groupId), next, fp);
+            const key = typeof r.openssh_pubkey === 'string' ? r.openssh_pubkey : undefined;
+            const { cfg: toSave, kept, added } = await withPackageHistory(loadConfig(self, groupId), next, fp, key);
             if (epoch !== myEpoch) return;
             saveConfig(self, groupId, toSave);
             setupInfo.textContent = fp
@@ -5255,6 +5275,8 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         ...selects.map((sel, i) => h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who', text: t("Participant {0}", i + 1) }), h('div', { class: 'kc-grow' }, [sel])])),
         pkgArea,
         keptInfo,
+        h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who', text: t("Shell account") }), h('div', { class: 'kc-grow' }, [shellNameInput])]),
+        h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who' }), h('div', { class: 'kc-grow' }, [shellEmailInput])]),
         h('div', { class: 'kc-row', style: 'margin-top:6px' }, [saveBtn, clearBtn]),
         setupInfo,
         setupErr,
