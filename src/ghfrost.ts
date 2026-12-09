@@ -153,6 +153,10 @@ export interface GhfrostConfig {
    */
   shellName?: string;
   shellEmail?: string;
+  /** The shell account came from a verified DKG of this group key (all three confirmed it). */
+  shellFromDkg?: boolean;
+  /** What was typed in the setup before the DKG's shell account replaced it (shown until saved). */
+  shellReplaced?: { name: string; email: string };
 }
 
 /** SHA-256 (hex) of the raw bytes of a base64 public key package. */
@@ -196,6 +200,12 @@ export async function withPackageHistory(
     history = history.filter((x) => x.sha256 !== sha);
   }
   const cfg: GhfrostConfig = { bindings: next.bindings, pkgB64: pkg, pkgSha256: sha, groupFp, ...shell };
+  // A shell account the DKG confirmed belongs to its group key: kept while the key stays.
+  if (prev?.shellFromDkg && prev.groupFp === groupFp && prev.shellName && prev.shellEmail) {
+    cfg.shellName = prev.shellName;
+    cfg.shellEmail = prev.shellEmail;
+    cfg.shellFromDkg = true;
+  }
   if (groupKey) cfg.groupKey = groupKey;
   if (history.length > 0) cfg.pkgHistory = history;
   return { cfg, kept: history.length, added };
@@ -340,6 +350,8 @@ export interface GhSession {
   needPkgSha256?: string;
   needPkgBeforeRefresh?: boolean;
   groupFp?: string;
+  /** The shell account the three dkg.finalize agreed on (none in a DKG that did not announce one). */
+  dkgShell?: { name: string; email: string };
   lastMsgId: string;
 }
 
@@ -588,6 +600,9 @@ export function buildSessions(
     if (fin) {
       s.dkgComplete = true;
       if (typeof fin.facts.group_fp === 'string') s.groupFp = fin.facts.group_fp;
+      const name = fin.facts.shell_name;
+      const email = fin.facts.shell_email;
+      if (typeof name === 'string' && name && typeof email === 'string' && email) s.dkgShell = { name, email };
     }
     s.verified = s.steps.some((x) => x.type === 'sign.done' && x.check === 'ok' && x.auth === 'ok');
   }
@@ -602,6 +617,33 @@ function finish(sessions: Map<string, GhSession>): { byLastMsg: Map<string, GhSe
     for (const st of s.steps) if (st.msgId !== s.lastMsgId) folded.add(st.msgId);
   }
   return { byLastMsg, folded };
+}
+
+/**
+ * Take the shell account a verified DKG of this group's key agreed on into the group setup, so
+ * nobody has to type it (or can be talked into a slightly different one). A value typed before
+ * that differs is replaced, and kept in `shellReplaced` so the page can say so.
+ * Returns true when it saved a changed setup.
+ */
+export function adoptDkgShell(
+  myPubkeyHex: string,
+  groupId: string,
+  result: { byLastMsg: Map<string, GhSession> },
+): boolean {
+  const cfg = loadConfig(myPubkeyHex, groupId);
+  if (!cfg?.groupFp) return false;
+  let shell: { name: string; email: string } | undefined;
+  for (const s of result.byLastMsg.values()) {
+    if (s.family === 'dkg' && s.dkgComplete && s.groupFp === cfg.groupFp && s.dkgShell) shell = s.dkgShell;
+  }
+  if (!shell) return false;
+  if (cfg.shellFromDkg && cfg.shellName === shell.name && cfg.shellEmail === shell.email) return false;
+  const next: GhfrostConfig = { ...cfg, shellName: shell.name, shellEmail: shell.email, shellFromDkg: true };
+  if (!cfg.shellFromDkg && cfg.shellName && cfg.shellEmail && (cfg.shellName !== shell.name || cfg.shellEmail !== shell.email)) {
+    next.shellReplaced = { name: cfg.shellName, email: cfg.shellEmail };
+  }
+  saveConfig(myPubkeyHex, groupId, next);
+  return true;
 }
 
 /** Pre-check of a pasted CLI output before it is signed and sent. */

@@ -107,6 +107,7 @@ import {
   precheckOutgoing,
   saveConfig,
   upgradeConfig,
+  adoptDkgShell,
   withPackageHistory,
   verifierLoadError,
   verifierState,
@@ -4961,7 +4962,7 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         if (changed && activeGroup === groupId && view === 'chat') renderMessages(false);
       }, () => undefined);
     }
-    return buildSessions(
+    const result = buildSessions(
       ghMsgs.map((m) => ({
         msgId: m.msgId,
         content: m.content,
@@ -4970,6 +4971,14 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
       })),
       loadConfig(self, groupId),
     );
+    // A verified DKG of this group's key that agreed on the shell account fills it into the setup;
+    // proposals are then checked against it on the next render.
+    if (adoptDkgShell(self, groupId, result)) {
+      queueMicrotask(() => {
+        if (activeGroup === groupId && view === 'chat') renderMessages(false);
+      });
+    }
+    return result;
   }
 
   function ghTypeLabel(type: string): string {
@@ -5059,6 +5068,12 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
     if (s.needPkgSha256) notes.push(h('div', { class: 'kc-wcard-warn', text: t("This session was signed after a share refresh: its key package ({0}…) is not saved on this device.", s.needPkgSha256.slice(0, 12)) }));
     else if (s.needPkgBeforeRefresh) notes.push(h('div', { class: 'kc-wcard-warn', text: t("This session was signed before a share refresh: the key package from that time is not saved on this device.") }));
     else if (s.checkedBeforeRefresh) notes.push(h('div', { class: 'kc-wcard-line', text: t("Checked with the key package from before the share refresh.") }));
+    if (s.dkgShell) {
+      const who = `${s.dkgShell.name} <${s.dkgShell.email}>`;
+      notes.push(h('div', { class: 'kc-wcard-line', style: 'overflow-wrap:anywhere', text: t("Shell account agreed in the DKG: {0}", who) }));
+      const r = cfg?.shellFromDkg && cfg.groupFp === s.groupFp ? cfg.shellReplaced : undefined;
+      if (r) notes.push(h('div', { class: 'kc-wcard-warn', style: 'overflow-wrap:anywhere', text: t("It replaced the shell account typed in this group's setup before: {0}", `${r.name} <${r.email}>`) }));
+    }
 
     // A failed message is always shown, also next to a completed session (e.g. a spoofed extra).
     const status: Child[] = [];
@@ -5208,6 +5223,18 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
       shellNameInput.value = cfg?.shellName ?? '';
       const shellEmailInput = h('input', { class: 'kc-input', type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': t("Shell account email"), placeholder: t("Shell account email (gh-frost --shell-email)") });
       shellEmailInput.value = cfg?.shellEmail ?? '';
+      // Confirmed by all three in the DKG: shown, not edited here.
+      const shellFromDkg = cfg?.shellFromDkg === true;
+      if (shellFromDkg) {
+        shellNameInput.readOnly = true;
+        shellEmailInput.readOnly = true;
+      }
+      const shellNote = shellFromDkg
+        ? h('div', { class: 'kc-muted', style: 'overflow-wrap:anywhere' }, [
+            t("From the DKG: all three participants confirmed this shell account."),
+            ...(cfg?.shellReplaced ? [' ', t("It replaced the shell account typed in this group's setup before: {0}", `${cfg.shellReplaced.name} <${cfg.shellReplaced.email}>`)] : []),
+          ])
+        : null;
       const saveBtn = button(t("Check and save"), 'kc-primary kc-small');
       saveBtn.onclick = () =>
         void withBusy(saveBtn, t("Checking…"), async () => {
@@ -5221,8 +5248,9 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
           const next: GhfrostConfig = {
             bindings: { '1': b1, '2': b2, '3': b3 },
             pkgB64: pkgArea.value.trim(),
-            shellName: shellNameInput.value.trim(),
-            shellEmail: shellEmailInput.value.trim(),
+            // One from the DKG is carried over by withPackageHistory while the group key stays.
+            shellName: shellFromDkg ? undefined : shellNameInput.value.trim(),
+            shellEmail: shellFromDkg ? undefined : shellEmailInput.value.trim(),
           };
           try {
             const r = await checkConfig(next);
@@ -5277,6 +5305,7 @@ export function createChatUi(deps: ChatUiDeps): ChatUi {
         keptInfo,
         h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who', text: t("Shell account") }), h('div', { class: 'kc-grow' }, [shellNameInput])]),
         h('div', { class: 'kc-row kc-gh-bind' }, [h('span', { class: 'kc-gh-who' }), h('div', { class: 'kc-grow' }, [shellEmailInput])]),
+        shellNote,
         h('div', { class: 'kc-row', style: 'margin-top:6px' }, [saveBtn, clearBtn]),
         setupInfo,
         setupErr,
