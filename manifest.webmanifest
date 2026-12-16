@@ -1,0 +1,17 @@
+{
+  "name": "Keychat Web",
+  "short_name": "Keychat",
+  "description": "End-to-end encrypted chat that runs entirely in the browser (WebAssembly + OPFS SQLCipher + Keychat 1.5 Signal)",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
