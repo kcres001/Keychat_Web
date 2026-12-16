@@ -1,0 +1,19 @@
+{
+  "name": "keychat-web",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "vite build && node scripts/gen-integrity.mjs",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/self-test.mjs",
+    "build:wasm": "powershell -ExecutionPolicy Bypass -File scripts/build-wasm.ps1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
